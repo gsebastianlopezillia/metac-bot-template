@@ -207,3 +207,44 @@ def print_run_summary_banner(
 
     print(banner)
     print()
+
+
+def _extract_last_forecast_ts(question: Any) -> float:
+    """Devuelve el timestamp del último pronóstico propio (0.0 si no existe)."""
+    api_json = getattr(question, "api_json", None)
+    if not isinstance(api_json, dict):
+        return 0.0
+    q_data = api_json.get("question")
+    if not isinstance(q_data, dict):
+        return 0.0
+    my_forecasts = q_data.get("my_forecasts")
+    if not isinstance(my_forecasts, dict):
+        return 0.0
+    latest = my_forecasts.get("latest")
+    if not isinstance(latest, dict):
+        return 0.0
+    ts = latest.get("start_time")
+    return float(ts) if isinstance(ts, (int, float)) else 0.0
+
+
+def select_cup_questions(questions: Sequence[Any], max_per_run: int) -> list[Any]:
+    """Prioriza preguntas nuevas de la Cup y luego las más antiguas por actualizar."""
+    ordered = sorted(
+        questions,
+        key=lambda q: (
+            1 if getattr(q, "already_forecasted", False) else 0,
+            _extract_last_forecast_ts(q),
+        ),
+    )
+    if max_per_run > 0:
+        return ordered[:max_per_run]
+    return ordered
+
+
+def should_fail_run(forecast_reports: Sequence[Any]) -> bool:
+    """Solo falla el job si fallaron TODOS los intentos (no por un error parcial)."""
+    if not forecast_reports:
+        return False
+    has_exception = any(isinstance(r, BaseException) for r in forecast_reports)
+    has_valid = any(not isinstance(r, BaseException) for r in forecast_reports)
+    return has_exception and not has_valid

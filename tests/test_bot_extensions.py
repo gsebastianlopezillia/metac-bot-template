@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 import requests
 
-from bot_helpers import check_environment, load_and_normalize_env
+from bot_helpers import (
+    check_environment,
+    load_and_normalize_env,
+    select_cup_questions,
+    should_fail_run,
+)
 from oracle_enrichment import (
     build_external_enrichment,
     extract_query_terms,
@@ -110,3 +116,42 @@ def test_fetch_noaa_enso_and_timeout_resilience() -> None:
     failing_session = MagicMock(spec=requests.Session)
     failing_session.get.side_effect = requests.Timeout("simulated timeout")
     assert build_external_enrichment("Will El Nino intensify?", session=failing_session) == ""
+
+
+def test_select_cup_questions_prioritizes_unforecasted_then_stalest() -> None:
+    """Debe priorizar preguntas sin pronóstico y luego las más viejas en round-robin."""
+    q_recent = SimpleNamespace(
+        id_of_post=1,
+        already_forecasted=True,
+        api_json={"question": {"my_forecasts": {"latest": {"start_time": 2000}}}},
+    )
+    q_stale = SimpleNamespace(
+        id_of_post=2,
+        already_forecasted=True,
+        api_json={"question": {"my_forecasts": {"latest": {"start_time": 1000}}}},
+    )
+    q_new = SimpleNamespace(
+        id_of_post=3,
+        already_forecasted=False,
+        api_json={},
+    )
+    q_no_ts = SimpleNamespace(
+        id_of_post=4,
+        already_forecasted=True,
+        api_json={},
+    )
+
+    selected = select_cup_questions([q_recent, q_stale, q_new, q_no_ts], max_per_run=3)
+    assert [q.id_of_post for q in selected] == [3, 4, 2]
+
+
+def test_should_fail_run_only_when_all_attempts_fail() -> None:
+    """Falla solo si fallan todos los intentos; nunca ante éxito parcial o lista vacía."""
+    ok_report = SimpleNamespace(question="dummy")
+    err = RuntimeError("transient 429")
+
+    assert should_fail_run([]) is False
+    assert should_fail_run([ok_report]) is False
+    assert should_fail_run([ok_report, err]) is False
+    assert should_fail_run([err]) is True
+    assert should_fail_run([err, ValueError("parse")]) is True

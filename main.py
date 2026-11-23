@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import os
+import sys
 import time
 from datetime import datetime, timezone
 from typing import Literal
@@ -15,6 +16,8 @@ from bot_helpers import (
     load_and_normalize_env,
     print_run_summary_banner,
     print_startup_banner,
+    select_cup_questions,
+    should_fail_run,
     silence_noisy_dependencies,
 )
 from playbooks.dispatcher import (
@@ -571,6 +574,7 @@ class FallTemplateBot2026(ForecastBot):
         question: DateQuestion,
         prompt: str,
     ) -> ReasonedPrediction[NumericDistribution]:
+        await self._throttle_llm()
         reasoning = await self.get_llm("default", "llm").invoke(prompt)
         logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
         parsing_instructions = clean_indents(
@@ -584,6 +588,7 @@ class FallTemplateBot2026(ForecastBot):
             - If percentiles are not explicitly given (e.g. only a single value is given) please don't return a parsed output, but rather indicate that the answer is not explicitly given in the text.
             """
         )
+        await self._throttle_llm()
         date_percentile_list: list[DatePercentile] = await structure_output(
             reasoning,
             list[DatePercentile],
@@ -840,14 +845,17 @@ if __name__ == "__main__":
             )
         )
     elif run_mode == "metaculus_cup":
-        # The Metaculus Cup may be uninitialized near the start of a season
-        # (Jan/May/Sep). MetaculusClient.ACX_2025_TOURNAMENT = 32564 and
-        # MetaculusClient.AI_2027_TOURNAMENT_ID = "ai-2027" are also valid
-        # targets here.
+        # Prioriza preguntas nuevas de la Cup y luego refresca en round-robin
+        # las más viejas para no saturar cuota/tiempo de Gemini en una sola corrida.
         template_bot.skip_previously_forecasted_questions = False
+        cup_max = args.max_questions or int(os.getenv("MAX_CUP_QUESTIONS_PER_RUN", "16"))
+        cup_qs = client.get_all_open_questions_from_tournament(
+            client.CURRENT_METACULUS_CUP_ID
+        )
+        selected_cup_qs = select_cup_questions(cup_qs, cup_max)
         forecast_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_METACULUS_CUP_ID, return_exceptions=True
+            template_bot.forecast_questions(
+                selected_cup_qs, return_exceptions=True
             )
         )
     elif run_mode == "test_questions":
@@ -869,9 +877,11 @@ if __name__ == "__main__":
                 )
             )
 
-    template_bot.log_report_summary(forecast_reports)
+    template_bot.log_report_summary(forecast_reports, raise_errors=False)
     print_run_summary_banner(
         forecast_reports,
         will_publish=publish_to_metaculus,
         tournament_url=TOURNAMENT_URLS.get(run_mode),
     )
+    if should_fail_run(forecast_reports):
+        sys.exit(1)
