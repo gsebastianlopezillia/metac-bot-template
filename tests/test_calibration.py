@@ -33,18 +33,22 @@ def test_blend_with_market_prior_respects_log_odds_average():
     assert math.isclose(blended, 0.50, abs_tol=1e-6)
 
 
-def test_status_quo_bias_only_applies_on_short_horizons_and_non_settled_probs():
-    # Horizonte corto (2 días) reduce una probabilidad incierta (0.60)
-    short = apply_status_quo_bias(0.60, days_remaining=2, status_quo_is_no=True)
-    assert short < 0.60
+def test_status_quo_bias_distinguishes_new_acts_vs_continuity():
+    from calibration import is_continuity_question
 
-    # Probabilidad mayoritaria (>0.65) no se empuja ciegamente hacia NO (continuidad)
-    assert apply_status_quo_bias(0.80, days_remaining=2, status_quo_is_no=True) == 0.80
+    # Regresión airBaltic (46880) / Kirguistán (46843): trámite nuevo con p=0.80 SÍ se frena
+    q_airbaltic = "Will the bankruptcy court enter an order granting airBaltic's priming motion before Dec 11?"
+    assert is_continuity_question(q_airbaltic) is False
+    braked = apply_status_quo_bias(0.80, days_remaining=5, status_quo_is_no=True, is_continuity=False)
+    assert braked < 0.75
 
-    # Horizonte largo (30 días) no altera
+    # Regresión Comey (46426): pregunta de estado continuo ('pending') con p=0.80 NO se empuja a NO
+    q_comey = "Will James Comey have at least two federal criminal cases pending against him?"
+    assert is_continuity_question(q_comey) is True
+    assert apply_status_quo_bias(0.80, days_remaining=2, status_quo_is_no=True, is_continuity=True) == 0.80
+
+    # Horizonte largo (30 días) o hecho casi consumado (0.95) no se alteran
     assert apply_status_quo_bias(0.60, days_remaining=30) == 0.60
-
-    # Hecho casi consumado (0.95) no se toca por status quo
     assert apply_status_quo_bias(0.95, days_remaining=2) == 0.95
 
 
@@ -105,8 +109,13 @@ def test_calibrate_multichoice_probs_prevents_zeros_and_sums_to_one():
     assert cal["A"] < 0.98
 
 
-def test_dispatcher_core_rules_include_historical_memory_bias():
-    from playbooks.dispatcher import CORE_FORECASTING_RULES
+def test_dispatcher_core_rules_include_historical_memory_and_iso_week():
+    from datetime import datetime, timezone
+    from playbooks.dispatcher import CORE_FORECASTING_RULES, format_today_with_iso_week
 
     assert "Viejo Memorioso" in CORE_FORECASTING_RULES
     assert "Tier-1 Evidence Supremacy" in CORE_FORECASTING_RULES
+    assert "Elapsed-Window Rule" in CORE_FORECASTING_RULES
+    # Regresión 46637: 25 de noviembre 2026 = ISO Week 48
+    lbl = format_today_with_iso_week(datetime(2026, 11, 25, tzinfo=timezone.utc))
+    assert "2026-11-25" in lbl and "Week 48 of 2026" in lbl

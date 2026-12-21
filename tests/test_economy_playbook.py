@@ -13,6 +13,7 @@ from playbooks.finance_sources import (
     fetch_alpaca_news,
     fetch_fred_series,
     fetch_yahoo_stats,
+    resolve_ticker_via_yahoo,
 )
 
 
@@ -34,6 +35,37 @@ def test_extract_tickers_and_fred_series():
 
     fred_q = "Resolves strictly using FRED series FYONET (Federal Net Outlays)."
     assert extract_fred_series_ids(fred_q) == ["FYONET"]
+    assert extract_tickers("What will fiscal Q4 2026 GAAP diluted EPS be for Broadcom?") == ["AVGO"]
+
+
+def test_resolve_ticker_via_yahoo_discovers_unlisted_company():
+    session = MagicMock()
+    session.get.return_value = _mock_response(
+        200,
+        json_data={
+            "quotes": [
+                {"symbol": "RKLB", "quoteType": "EQUITY", "shortname": "Rocket Lab USA, Inc."},
+                {"symbol": "RKLB.DE", "quoteType": "EQUITY", "shortname": "Rocket Lab USA"},
+            ]
+        },
+    )
+    res = resolve_ticker_via_yahoo(
+        "What will fiscal Q4 2026 GAAP diluted EPS be for RocketLab?",
+        session=session,
+    )
+    # Match when candidate substring appears in shortname (e.g. CrowdStrike -> CRWD)
+    session.get.return_value = _mock_response(
+        200,
+        json_data={
+            "quotes": [
+                {"symbol": "CRWD", "quoteType": "EQUITY", "shortname": "CrowdStrike Holdings, Inc."}
+            ]
+        },
+    )
+    assert resolve_ticker_via_yahoo(
+        "What will Q4 2026 GAAP diluted EPS be for CrowdStrike?",
+        session=session,
+    ) == ["CRWD"]
 
 
 def test_detect_economy_subtype_maps_all_four_patterns():

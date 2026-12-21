@@ -6,6 +6,7 @@ se registra aquí sin volver a modificar el bot principal.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from calibration import (
@@ -18,7 +19,15 @@ from calibration import (
 CORE_FORECASTING_RULES = """### Core Forecasting Discipline (Mandatory)
 1. **Tier-1 Evidence Supremacy:** Never contradict live TIER 1 data (Yahoo Finance, FRED, NOAA, US Drought Monitor, Launch Library 2, The Odds API, GitHub, ClinicalTrials, Polymarket/Manifold) with outdated training memory.
 2. **Historical Memory Check ("Viejo Memorioso" / Reference Class):** Before finalizing your numbers, recall 2-3 real historical precedents of similar human or institutional situations (political standoffs, bureaucratic delays, market overreactions, diplomatic summits, legal timelines). Explicitly weigh how often pure textbook logic lost to human inertia, ego, panic, or muddling-through — and pull your estimate toward the historical base rate.
-3. **Precision & Calibration:** Verify exact units, definitions, and resolution deadlines. Avoid lazy 50% defaults, avoid >95% or <5% extremes unless already decided, and keep numeric P10-P90 intervals wide enough for real-world fat tails."""
+3. **Precision & Calibration:** Verify exact units, definitions, and resolution deadlines. Avoid lazy 50% defaults, avoid >95% or <5% extremes unless already decided, and keep numeric P10-P90 intervals wide enough for real-world fat tails.
+4. **Elapsed-Window Rule (Multiple Choice & Dates):** Compare today's exact date and ISO/Epidemiological Week against every option or date bucket. If the question is still open today, any option whose week or time window has ALREADY passed without triggering resolution MUST receive only minimal residual probability (1.5%-3%); concentrate probability mass on current and future windows."""
+
+
+def format_today_with_iso_week(now: datetime | None = None) -> str:
+    """Devuelve la fecha actual con su semana ISO/epidemiológica explícita."""
+    ref = now or datetime.now(timezone.utc)
+    iso_year, iso_week, _ = ref.isocalendar()
+    return f"{ref.strftime('%Y-%m-%d')} (ISO/Epidemiological Week {iso_week} of {iso_year})"
 from category_router import classify_metaculus_question
 from oracle_enrichment import build_external_enrichment
 from playbooks.ai_tech_space import build_ai_tech_space_context
@@ -99,6 +108,7 @@ def route_and_build_context(question: Any) -> tuple[PlaybookContext | None, str]
 def calibrate_binary_with_context(
     raw_probability: float,
     ctx: PlaybookContext | None,
+    question_text: str = "",
 ) -> BinaryCalibrationResult:
     """Aplica calibración binaria usando los parámetros del playbook o defaults seguros."""
     if ctx is None:
@@ -115,6 +125,7 @@ def calibrate_binary_with_context(
         shrink_alpha=ctx.default_shrink_alpha,
         days_remaining=ctx.days_remaining,
         apply_status_quo=ctx.apply_status_quo_bias,
+        question_text=question_text,
         low_clamp=0.03,
         high_clamp=0.97,
     )

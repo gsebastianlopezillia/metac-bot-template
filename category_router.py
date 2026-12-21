@@ -72,7 +72,7 @@ _KEYWORD_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("health_science", ("fda", "cdc", "who", "pandemic", "vaccine", "measles", "virus", "clinical trial", "disease")),
     ("sports_entertainment", ("nba", "nfl", "fifa", "world cup", "olympics", "oscar", "box office", "grammy", "super bowl", "champions league")),
     ("economy_business", ("fed", "federal reserve", "inflation", "cpi", "gdp", "s&p 500", "nasdaq", "unemployment", "interest rate", "recession", "stock", "revenue", "outlays")),
-    ("politics_geo_law", ("election", "president", "senate", "congress", "supreme court", "lawsuit", "indicted", "ceasefire", "nato", "tariff", "sanctions", "parliament")),
+    ("politics_geo_law", ("election", "president", "senate", "congress", "supreme court", "lawsuit", "indicted", "ceasefire", "nato", "tariff", "sanctions", "parliament", "bilateral", "trump", "xi jinping", "putin", "impeachment", "minister")),
 )
 
 
@@ -122,23 +122,29 @@ def classify_question_data(
 ) -> DomainRoute:
     """Clasifica una pregunta de Metaculus a uno de los 8 playbooks sin dejar huecos."""
     official_cats = extract_official_categories(api_json)
+    lower_text = question_text.lower()
 
-    matched_playbooks: set[str] = set()
+    vote_counts: dict[str, int] = {}
     for cat in official_cats:
         if cat in OFFICIAL_CATEGORY_TO_PLAYBOOK:
-            matched_playbooks.add(OFFICIAL_CATEGORY_TO_PLAYBOOK[cat])
+            pb = OFFICIAL_CATEGORY_TO_PLAYBOOK[cat]
+            vote_counts[pb] = vote_counts.get(pb, 0) + 1
 
-    if matched_playbooks:
+    if vote_counts:
+        max_votes = max(vote_counts.values())
+        leaders = [pb for pb, cnt in vote_counts.items() if cnt == max_votes]
+        if len(leaders) == 1:
+            return DomainRoute(leaders[0], official_cats, "official_category", question_type)
+
+        # Desempate entre categorías con igual cantidad de etiquetas usando keywords del título
+        for pb, keywords in _KEYWORD_RULES:
+            if pb in leaders and any(kw in lower_text for kw in keywords):
+                return DomainRoute(pb, official_cats, "official_category", question_type)
+
         for pb in PLAYBOOK_PRIORITY:
-            if pb in matched_playbooks:
-                return DomainRoute(
-                    playbook=pb,
-                    official_categories=official_cats,
-                    matched_by="official_category",
-                    question_type=question_type,
-                )
+            if pb in leaders:
+                return DomainRoute(pb, official_cats, "official_category", question_type)
 
-    lower_text = question_text.lower()
     for pb, keywords in _KEYWORD_RULES:
         if any(kw in lower_text for kw in keywords):
             return DomainRoute(

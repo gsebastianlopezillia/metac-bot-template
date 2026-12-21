@@ -20,6 +20,7 @@ from playbooks.finance_sources import (
     fetch_alpaca_news,
     fetch_fred_series,
     fetch_yahoo_stats,
+    resolve_ticker_via_yahoo,
 )
 from playbooks.open_sources import (
     MarketMatch,
@@ -80,9 +81,10 @@ ECONOMY_SUBTYPES: dict[str, EconomySubtypeSpec] = {
         default_shrink_alpha=0.80,
         market_weight=0.50,
         outside_view_hint=(
-            "For SEC 13F filings and quarterly guidance, compare against prior "
-            "quarter holdings/guidance and Wall Street consensus. Large 13F "
-            "positions change gradually unless public exits were already signaled."
+            "For SEC 13F filings, EPS, and quarterly guidance, compare against prior "
+            "quarters and consensus. CRITICAL: strictly distinguish GAAP vs. Non-GAAP "
+            "(adjusted) EPS/metrics—large tech firms often show wide gaps from stock "
+            "comp, amortization, or tax items; never plug Non-GAAP consensus into a GAAP question."
         ),
     ),
     "corporate_events": EconomySubtypeSpec(
@@ -107,8 +109,8 @@ _MACRO_TERMS = (
     "opec", "federal outlays", "interest rate", "fomc", "payroll", "recession",
 )
 _FILING_TERMS = (
-    "13f", "sec filing", "guidance", "revenue", "earnings", "eps", "quarterly",
-    "berkshire", "holdings",
+    "13f", "sec filing", "guidance", "revenue", "earnings", "eps", "gaap",
+    "diluted", "quarterly", "berkshire", "holdings",
 )
 
 
@@ -199,6 +201,8 @@ def build_economy_business_context(
 
     client = session or requests.Session()
     tickers = extract_tickers(question_text)
+    if not tickers and subtype in ("earnings_filings", "equities_markets"):
+        tickers = resolve_ticker_via_yahoo(question_text, session=client)
     fred_ids = extract_fred_series_ids(f"{question_text}\n{resolution_criteria}")
 
     yahoo_stats = [

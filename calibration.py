@@ -12,6 +12,23 @@ import math
 
 
 _EPS = 1e-6
+_CONTINUITY_TERMS = (
+    " pending", " still ", " remain", " continue to ", " keep ", " stay ", " be open ",
+)
+_NEW_ACT_TERMS = (
+    "enter an order", "officially register", "publicly designate", "publicly state",
+    "conclude an agreement", "grant ", "granting ", "approve", "enact", "announce",
+)
+
+
+def is_continuity_question(question_text: str) -> bool:
+    """Distingue preguntas de estado continuo ('pending', 'remain') vs trámites nuevos."""
+    if not question_text:
+        return False
+    low = f" {question_text.lower()} "
+    if any(act in low for act in _NEW_ACT_TERMS):
+        return False
+    return any(term in low for term in _CONTINUITY_TERMS)
 
 
 @dataclass(frozen=True)
@@ -73,19 +90,20 @@ def apply_status_quo_bias(
     probability: float,
     days_remaining: int | None,
     status_quo_is_no: bool = True,
-    max_shift_log_odds: float = 0.35,
+    max_shift_log_odds: float = 0.45,
+    is_continuity: bool = False,
 ) -> float:
-    """Aplica fricción institucional cuando queda poco tiempo para que algo cambie.
+    """Aplica fricción institucional cuando queda poco tiempo para un trámite nuevo.
 
-    Solo actúa si el horizonte es corto (<= 14 días), la probabilidad no está ya
-    en zona de hecho consumado y —cuando status_quo_is_no=True— no contradice un
-    estado actual ya mayoritario (> 0.65, típico de preguntas de continuidad).
+    En preguntas de continuidad (ej. 'cases pending') no empuja hacia NO si el
+    estado actual ya es mayoritario (>0.50). En trámites nuevos ('enter an order',
+    'officially register') mantiene activo el freno burocrático hasta <0.88.
     """
     if days_remaining is None or days_remaining < 0 or days_remaining > 14:
         return probability
-    if probability >= 0.92 or probability <= 0.08:
+    if probability >= 0.88 or probability <= 0.08:
         return probability
-    if status_quo_is_no and probability > 0.65:
+    if status_quo_is_no and is_continuity and probability > 0.50:
         return probability
 
     # Más fuerte cuanto menos días faltan (lineal de 14 días a 0 días)
@@ -115,6 +133,7 @@ def calibrate_binary_forecast(
     shrink_alpha: float = 0.82,
     days_remaining: int | None = None,
     apply_status_quo: bool = False,
+    question_text: str = "",
     low_clamp: float = 0.03,
     high_clamp: float = 0.97,
 ) -> BinaryCalibrationResult:
@@ -129,7 +148,11 @@ def calibrate_binary_forecast(
 
     # 2. Fricción institucional en plazos cortos si corresponde al subtipo
     if apply_status_quo and days_remaining is not None:
-        p_sq = apply_status_quo_bias(p, days_remaining=days_remaining)
+        p_sq = apply_status_quo_bias(
+            p,
+            days_remaining=days_remaining,
+            is_continuity=is_continuity_question(question_text),
+        )
         if abs(p_sq - p) > 1e-4:
             steps.append(f"status_quo(days={days_remaining}): {p:.3f}->{p_sq:.3f}")
             p = p_sq

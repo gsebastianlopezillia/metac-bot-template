@@ -20,25 +20,22 @@ import requests
 from playbooks.open_sources import DEFAULT_HEADERS, HTTP_TIMEOUT_SECONDS, NewsSnippet
 
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+YAHOO_SEARCH_URL = "https://query2.finance.yahoo.com/v1/finance/search"
 FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 ALPACA_NEWS_URL = "https://data.alpaca.markets/v1beta1/news"
 
 _COMPANY_TO_TICKER: dict[str, str] = {
-    "amazon": "AMZN",
-    "alphabet": "GOOGL",
-    "google": "GOOGL",
-    "applied materials": "AMAT",
-    "apple": "AAPL",
-    "microsoft": "MSFT",
-    "nvidia": "NVDA",
-    "tesla": "TSLA",
-    "meta": "META",
-    "okta": "OKTA",
-    "berkshire hathaway": "BRK-B",
-    "netflix": "NFLX",
-    "intel": "INTC",
-    "amd": "AMD",
+    "amazon": "AMZN", "alphabet": "GOOGL", "google": "GOOGL", "applied materials": "AMAT",
+    "apple": "AAPL", "microsoft": "MSFT", "nvidia": "NVDA", "tesla": "TSLA", "meta": "META",
+    "okta": "OKTA", "berkshire hathaway": "BRK-B", "netflix": "NFLX", "intel": "INTC",
+    "amd": "AMD", "broadcom": "AVGO", "snowflake": "SNOW", "palantir": "PLTR", "oracle": "ORCL",
 }
+
+_NON_COMPANY_CAPS = frozenset({
+    "what", "will", "when", "which", "where", "how", "gaap", "fiscal", "diluted", "quarter",
+    "annual", "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december", "united", "states", "federal", "world",
+})
 
 _KNOWN_FRED_SERIES = frozenset({
     "FYONET", "CPIAUCSL", "CPILFESL", "UNRATE", "GDP", "GDPC1",
@@ -100,6 +97,46 @@ def extract_tickers(question_text: str, max_tickers: int = 3) -> list[str]:
     return found[:max_tickers]
 
 
+def resolve_ticker_via_yahoo(
+    question_text: str,
+    *,
+    session: requests.Session | None = None,
+) -> list[str]:
+    """Autodescubre el ticker en Yahoo Search para empresas fuera del mapa fijo."""
+    candidates = [
+        w for idx, w in enumerate(re.findall(r"\b[A-Z][a-zA-Z0-9&-]{2,}\b", question_text))
+        if (idx > 0 or w.lower() not in _NON_COMPANY_CAPS)
+        and w.lower() not in _NON_COMPANY_CAPS
+        and w.upper() not in _NON_TICKER_ACRONYMS
+    ]
+    if not candidates:
+        return []
+
+    client = session or requests.Session()
+    for cand in candidates[:2]:
+        try:
+            resp = client.get(
+                YAHOO_SEARCH_URL,
+                params={"q": cand, "quotesCount": 4, "newsCount": 0},
+                headers=DEFAULT_HEADERS,
+                timeout=HTTP_TIMEOUT_SECONDS,
+            )
+            if resp.status_code != 200:
+                continue
+            quotes = resp.json().get("quotes") or []
+        except (requests.RequestException, ValueError):
+            continue
+
+        for q in quotes:
+            if not isinstance(q, dict) or q.get("quoteType") != "EQUITY":
+                continue
+            sym = str(q.get("symbol") or "").strip()
+            sname = str(q.get("shortname") or q.get("longname") or "").lower()
+            if sym and "." not in sym and cand.lower() in sname:
+                return [sym]
+    return []
+
+
 def extract_fred_series_ids(text: str, max_series: int = 2) -> list[str]:
     """Detecta códigos de series FRED mencionados explícitamente en texto o criterios."""
     found: list[str] = []
@@ -155,26 +192,13 @@ def fetch_yahoo_stats(
 
     last_ts, last_close = series[-1]
     last_date = datetime.fromtimestamp(last_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    ret_14d = (((last_close / series[-11][1]) - 1.0) * 100.0) if len(series) >= 11 else None
+    ret_30d = (((last_close / series[-22][1]) - 1.0) * 100.0) if len(series) >= 22 else None
 
-    ret_14d = (
-        ((last_close / series[-11][1]) - 1.0) * 100.0
-        if len(series) >= 11
-        else None
-    )
-    ret_30d = (
-        ((last_close / series[-22][1]) - 1.0) * 100.0
-        if len(series) >= 22
-        else None
-    )
-
-    log_returns = [
-        math.log(series[i][1] / series[i - 1][1])
-        for i in range(1, len(series))
-    ]
+    log_returns = [math.log(series[i][1] / series[i - 1][1]) for i in range(1, len(series))]
     mean_r = sum(log_returns) / len(log_returns)
     variance = sum((r - mean_r) ** 2 for r in log_returns) / max(1, len(log_returns) - 1)
     daily_vol = math.sqrt(variance) * 100.0
-    expected_10d = daily_vol * math.sqrt(10.0)
 
     return EquityStats(
         ticker=ticker,
@@ -183,7 +207,7 @@ def fetch_yahoo_stats(
         ret_14d_pct=round(ret_14d, 2) if ret_14d is not None else None,
         ret_30d_pct=round(ret_30d, 2) if ret_30d is not None else None,
         daily_vol_pct=round(daily_vol, 2),
-        expected_10d_move_pct=round(expected_10d, 2),
+        expected_10d_move_pct=round(daily_vol * math.sqrt(10.0), 2),
     )
 
 
@@ -197,10 +221,7 @@ def fetch_fred_series(
     client = session or requests.Session()
     try:
         resp = client.get(
-            FRED_CSV_URL,
-            params={"id": series_id},
-            headers=DEFAULT_HEADERS,
-            timeout=HTTP_TIMEOUT_SECONDS,
+            FRED_CSV_URL, params={"id": series_id}, headers=DEFAULT_HEADERS, timeout=HTTP_TIMEOUT_SECONDS
         )
         if resp.status_code != 200:
             return None
@@ -210,26 +231,17 @@ def fetch_fred_series(
     rows: list[tuple[str, float]] = []
     for line in resp.text.splitlines()[1:]:
         parts = line.strip().split(",")
-        if len(parts) != 2 or not parts[1] or parts[1] == ".":
-            continue
-        try:
-            rows.append((parts[0], float(parts[1])))
-        except ValueError:
-            continue
-
+        if len(parts) == 2 and parts[1] and parts[1] != ".":
+            try:
+                rows.append((parts[0], float(parts[1])))
+            except ValueError:
+                continue
     if not rows:
         return None
 
     recent = tuple(rows[-tail_points:])
-    yoy_pct = None
-    if len(recent) >= 2 and recent[-2][1] != 0:
-        yoy_pct = round(((recent[-1][1] / recent[-2][1]) - 1.0) * 100.0, 2)
-
-    return FredSeriesSummary(
-        series_id=series_id,
-        observations=recent,
-        yoy_change_pct=yoy_pct,
-    )
+    yoy_pct = round(((recent[-1][1] / recent[-2][1]) - 1.0) * 100.0, 2) if len(recent) >= 2 and recent[-2][1] != 0 else None
+    return FredSeriesSummary(series_id=series_id, observations=recent, yoy_change_pct=yoy_pct)
 
 
 def fetch_alpaca_news(
@@ -239,11 +251,9 @@ def fetch_alpaca_news(
     limit: int = 4,
 ) -> list[NewsSnippet]:
     """Consulta Alpaca/Benzinga News por ticker si las credenciales están en el entorno."""
-    if not tickers:
-        return []
     api_key = os.getenv("ALPACA_API_KEY") or os.getenv("APCA_API_KEY_ID")
     api_secret = os.getenv("ALPACA_SECRET_KEY") or os.getenv("APCA_API_SECRET_KEY")
-    if not api_key or not api_secret:
+    if not tickers or not api_key or not api_secret:
         return []
 
     client = session or requests.Session()
@@ -251,37 +261,22 @@ def fetch_alpaca_news(
         resp = client.get(
             ALPACA_NEWS_URL,
             params={"symbols": ",".join(tickers), "limit": limit},
-            headers={
-                "APCA-API-KEY-ID": api_key,
-                "APCA-API-SECRET-KEY": api_secret,
-            },
+            headers={"APCA-API-KEY-ID": api_key, "APCA-API-SECRET-KEY": api_secret},
             timeout=HTTP_TIMEOUT_SECONDS,
         )
-        if resp.status_code != 200:
-            return []
-        payload = resp.json()
-    except (requests.RequestException, ValueError):
-        return []
-
-    articles = payload.get("news") if isinstance(payload, dict) else None
-    if not isinstance(articles, list):
+        articles = (resp.json().get("news") if resp.status_code == 200 else None) or []
+    except (requests.RequestException, ValueError, AttributeError):
         return []
 
     snippets: list[NewsSnippet] = []
     for art in articles[:limit]:
-        if not isinstance(art, dict):
-            continue
-        headline = " ".join(str(art.get("headline") or "").split())
-        if not headline:
-            continue
-        created = str(art.get("created_at") or "")[:10] or "unknown-date"
-        source = str(art.get("source") or "Benzinga/Alpaca").strip()
-        snippets.append(
-            NewsSnippet(
-                tier="TIER 2 - ALPACA/BENZINGA NEWS",
-                source=source,
-                published=created,
-                text=headline[:220],
+        if isinstance(art, dict) and str(art.get("headline") or "").strip():
+            snippets.append(
+                NewsSnippet(
+                    tier="TIER 2 - ALPACA/BENZINGA NEWS",
+                    source=str(art.get("source") or "Benzinga/Alpaca").strip(),
+                    published=str(art.get("created_at") or "")[:10] or "unknown-date",
+                    text=" ".join(str(art["headline"]).split())[:220],
+                )
             )
-        )
     return snippets

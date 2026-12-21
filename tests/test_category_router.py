@@ -85,3 +85,30 @@ def test_stratify_records_balances_playbooks_and_excludes_ambiguous() -> None:
     assert 4 not in ids
     assert ids == {1, 2, 5}
     assert len(OFFICIAL_CATEGORY_TO_PLAYBOOK) >= 15
+
+
+def test_multi_category_voting_and_keyword_tiebreak_trump_xi() -> None:
+    # Regresión post 46652: Geopolitics + Politics (2 votos) le gana a Technology (1) y Economy (1)
+    api_json = {
+        "projects": {
+            "category": [
+                {"name": "Economy & Business"},
+                {"name": "Technology"},
+                {"name": "Geopolitics"},
+                {"name": "Politics"},
+            ]
+        }
+    }
+    route = classify_question_data(
+        "When will Donald Trump and Xi Jinping next hold a bilateral meeting or call?",
+        api_json=api_json,
+    )
+    assert route.playbook == "politics_geo_law"
+
+    # Empate 1 a 1 (Technology vs Geopolitics) desempata por keywords del título
+    tie_json = {"projects": {"category": [{"name": "Technology"}, {"name": "Geopolitics"}]}}
+    tie_route = classify_question_data(
+        "When will Donald Trump and Xi Jinping hold a bilateral call?",
+        api_json=tie_json,
+    )
+    assert tie_route.playbook == "politics_geo_law"

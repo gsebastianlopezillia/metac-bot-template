@@ -24,6 +24,7 @@ from playbooks.dispatcher import (
     CORE_FORECASTING_RULES,
     calibrate_binary_with_context,
     calibrate_multichoice_object,
+    format_today_with_iso_week,
     route_and_build_context,
     widen_percentile_objects,
 )
@@ -271,7 +272,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {format_today_with_iso_week()}.
 
             Before answering you write:
             (a) The time left until the outcome to the question is known.
@@ -312,7 +313,11 @@ class FallTemplateBot2026(ForecastBot):
             additional_instructions=parsing_instructions,
         )
         raw_pred = max(0.01, min(0.99, binary_prediction.prediction_in_decimal))
-        cal = calibrate_binary_with_context(raw_pred, self._get_playbook_context(question))
+        cal = calibrate_binary_with_context(
+            raw_pred,
+            self._get_playbook_context(question),
+            question_text=question.question_text,
+        )
         decimal_pred = cal.calibrated_probability
         calibration_note = (
             f"\n\n[Calibration] raw={raw_pred:.4f} -> calibrated={decimal_pred:.4f} "
@@ -352,7 +357,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {format_today_with_iso_week()}.
 
             Before answering you write:
             (a) The time left until the outcome to the question is known.
@@ -434,7 +439,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {format_today_with_iso_week()}.
 
             {lower_bound_message}
             {upper_bound_message}
@@ -532,7 +537,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {format_today_with_iso_week()}.
 
             {lower_bound_message}
             {upper_bound_message}
